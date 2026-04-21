@@ -52,4 +52,49 @@ describe("buildRrfTrace", () => {
     expect(traces.get("qmd://docs/r3.md")?.topRankBonus).toBeCloseTo(0.02, 10);
     expect(traces.get("qmd://docs/r4.md")?.topRankBonus).toBeCloseTo(0.0, 10);
   });
+
+  test("semantic weights boost original lists over lex expansion regardless of list order", () => {
+    const originalFts: RankedResult[] = [
+      { file: "qmd://docs/shared.md", displayPath: "docs/shared.md", title: "Shared", body: "", score: 0.95 },
+      { file: "qmd://docs/fts-only.md", displayPath: "docs/fts-only.md", title: "FtsOnly", body: "", score: 0.90 },
+    ];
+    const lexFts: RankedResult[] = [
+      { file: "qmd://docs/shared.md", displayPath: "docs/shared.md", title: "Shared", body: "", score: 0.92 },
+      { file: "qmd://docs/lex-only.md", displayPath: "docs/lex-only.md", title: "LexOnly", body: "", score: 0.89 },
+    ];
+    const originalVec: RankedResult[] = [
+      { file: "qmd://docs/shared.md", displayPath: "docs/shared.md", title: "Shared", body: "", score: 0.88 },
+      { file: "qmd://docs/vec-only.md", displayPath: "docs/vec-only.md", title: "VecOnly", body: "", score: 0.87 },
+    ];
+
+    const listMeta = [
+      { source: "fts", queryType: "original", query: "q" } as const,
+      { source: "fts", queryType: "lex", query: "q expanded" } as const,
+      { source: "vec", queryType: "original", query: "q" } as const,
+    ];
+
+    const semanticWeights = listMeta.map(meta => meta.queryType === "original" ? 2.0 : 1.0);
+    expect(semanticWeights).toEqual([2.0, 1.0, 2.0]);
+
+    const traces = buildRrfTrace([originalFts, lexFts, originalVec], semanticWeights, listMeta);
+    const sharedTrace = traces.get("qmd://docs/shared.md");
+    expect(sharedTrace).toBeDefined();
+
+    const byType = new Map(sharedTrace!.contributions.map(c => [c.queryType, c.weight]));
+    expect(byType.get("original")).toBe(2.0);
+    expect(byType.get("lex")).toBe(1.0);
+
+    // Regression guard: semantic weighting should outrank old positional weighting for vec-only docs.
+    const positional = reciprocalRankFusion(
+      [originalFts, lexFts, originalVec],
+      [2.0, 2.0, 1.0],
+    );
+    const semantic = reciprocalRankFusion(
+      [originalFts, lexFts, originalVec],
+      semanticWeights,
+    );
+
+    const scoreOf = (rows: RankedResult[], file: string) => rows.find(r => r.file === file)?.score ?? 0;
+    expect(scoreOf(semantic, "qmd://docs/vec-only.md")).toBeGreaterThan(scoreOf(positional, "qmd://docs/vec-only.md"));
+  });
 });
